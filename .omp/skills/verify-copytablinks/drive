@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export ASTRO_TELEMETRY_DISABLED=1
 mkdir verify-proof
 sandbox=$(mktemp -d "$PWD/.verify.XXXXXX")
 trap 'rm -r -- "$sandbox"' EXIT
@@ -41,6 +40,9 @@ const out = 'verify-proof/';
     await page.reload();
     await page.waitForFunction(() => document.querySelector('#closeAfterCopy').checked);
     assert.equal(await separator.inputValue(), '\\n');
+    const stored = await worker.evaluate(() => chrome.storage.sync.get(['separator', 'closeAfterCopy']));
+    assert.deepEqual(stored, { separator: '\n', closeAfterCopy: true });
+    fs.writeFileSync(out + 'stored.json', JSON.stringify(stored));
     console.log('Reopened: newline, close enabled');
     await proof('options');
     console.log('Verified CopyTabLinks');
