@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir verify-proof
+sandbox=$(mktemp -d "$PWD/.verify.XXXXXX")
+trap 'rm -r -- "$sandbox"' EXIT
+npm install --prefix "$sandbox" --ignore-scripts --no-fund --no-audit playwright-core@1.66.0
+
+export CHROMIUM_PATH
+a=$(command -v chromium)
+CHROMIUM_PATH=$a
+node --input-type=commonjs - "$sandbox" <<'NODE'
+const { chromium } = require(process.argv[2] + '/node_modules/playwright-core');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const out = 'verify-proof/';
+(async () => {
+  const context = await chromium.launchPersistentContext('', {
+    executablePath: process.env.CHROMIUM_PATH, headless: true, chromiumSandbox: true,
+    args: ['--load-extension=' + process.cwd(), '--disable-extensions-except=' + process.cwd()],
+  });
+  try {
+    const page = context.pages()[0];
+    page.setDefaultTimeout(10000);
+    const proof = async id => {
+      console.log(id, page.url());
+      fs.writeFileSync(out + id + '.aria', await page.locator('body').ariaSnapshot());
+      await page.screenshot({ path: out + id + '.png' });
+    };
+
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', { timeout: 10000 });
+    await page.goto(new URL('/src/options.html', worker.url()).href);
+    const separator = page.getByLabel('Separator between URLs');
+    const close = page.getByLabel('Close tabs after copy');
+    await page.waitForFunction(() => document.querySelector('#separator').value === ' ');
+    assert.equal(await close.isChecked(), false);
+    await separator.fill('\\n');
+    await close.check();
+    await page.getByRole('button', { name: 'Save' }).click();
+    await page.getByText('Saved.', { exact: true }).waitFor();
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#closeAfterCopy').checked);
+    assert.equal(await separator.inputValue(), '\\n');
+    const stored = await worker.evaluate(() => chrome.storage.sync.get(['separator', 'closeAfterCopy']));
+    assert.deepEqual(stored, { separator: '\n', closeAfterCopy: true });
+    fs.writeFileSync(out + 'stored.json', JSON.stringify(stored));
+    console.log('Reopened: newline, close enabled');
+    await proof('options');
+    console.log('Verified CopyTabLinks');
+  } finally {
+    await context.close();
+  }
+})();
+NODE
