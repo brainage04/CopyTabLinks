@@ -4,6 +4,8 @@ Chrome Manifest V3 extension that copies URLs from highlighted tabs in the curre
 
 The extension can copy selected tab URLs from the toolbar action or action context menu. URLs are copied with a configurable separator, and tabs can optionally be closed after copying.
 
+Only tabs whose URLs were copied are eligible to close. If you switch windows while the clipboard opens, the command stays in the original window. Tabs that are deselected, navigating, or showing a different URL at the final check stay open.
+
 See [PRIVACY.md](./PRIVACY.md) for the privacy policy.
 
 ## Install in Chrome

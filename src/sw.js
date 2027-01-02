@@ -10,12 +10,12 @@ const DEFAULTS = {
 async function getSettings() {
   const settings = await chrome.storage.sync.get(DEFAULTS);
   return {
-    closeAfterCopy: Boolean(settings.closeAfterCopy),
+    closeAfterCopy: settings.closeAfterCopy === true,
     separator: typeof settings.separator === "string" ? settings.separator : DEFAULTS.separator
   };
 }
 
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({
     id: MENU_COPY,
     title: "Copy selected tabs' links",
@@ -27,16 +27,13 @@ chrome.runtime.onInstalled.addListener(async () => {
     title: "Options…",
     contexts: ["action"]
   });
-
-  // Ensure defaults exist
-  const current = await getSettings();
-  await chrome.storage.sync.set(current);
 });
 
 let creatingOffscreen = null;
 
 async function ensureOffscreenDocument() {
-  if (await chrome.offscreen.hasDocument()) return;
+  if (creatingOffscreen) return creatingOffscreen;
+  if (await chrome.offscreen.hasDocument()) return creatingOffscreen;
 
   creatingOffscreen ??= chrome.offscreen
     .createDocument({
@@ -60,36 +57,38 @@ async function writeClipboard(text) {
   }
 }
 
-async function copySelectedTabUrls() {
-  const { separator, closeAfterCopy } = await getSettings();
-
-  const tabs = await chrome.tabs.query({
+async function copySelectedTabUrls(tab) {
+  const selection = {
     highlighted: true,
-    currentWindow: true
-  });
+    ...(tab ? { windowId: tab.windowId } : { currentWindow: true })
+  };
+  const [tabs, { separator, closeAfterCopy }] = await Promise.all([
+    chrome.tabs.query(selection),
+    getSettings()
+  ]);
+  const copied = tabs.filter((t) => typeof t.url === "string" && t.url.length > 0);
+  if (!copied.length) return;
 
-  tabs.sort((a, b) => a.index - b.index);
-
-  const text = tabs
-    .map((t) => t.url)
-    .filter((u) => typeof u === "string" && u.length > 0)
-    .join(separator);
-
-  if (text.length === 0) return;
-
-  await writeClipboard(text);
+  copied.sort((a, b) => a.index - b.index);
+  await writeClipboard(copied.map((t) => t.url).join(separator));
 
   if (!closeAfterCopy) return;
 
-  const tabIds = tabs.map((t) => t.id).filter((id) => typeof id === "number");
+  // The offscreen document can take time to load. Never close a different
+  // page, a deselected tab or a tab that didn't contribute a URL.
+  const urls = new Map(copied.map((t) => [t.id, t.url]));
+  const tabIds = (await chrome.tabs.query(selection))
+    .filter((t) => urls.has(t.id) && urls.get(t.id) === t.url && !t.pendingUrl)
+    .map((t) => t.id)
+    .filter((id) => Number.isInteger(id) && id >= 0);
   if (tabIds.length > 0) {
     await chrome.tabs.remove(tabIds);
   }
 }
 
-chrome.contextMenus.onClicked.addListener(async (info) => {
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === MENU_COPY) {
-    await copySelectedTabUrls();
+    await copySelectedTabUrls(tab);
     return;
   }
 
@@ -98,6 +97,4 @@ chrome.contextMenus.onClicked.addListener(async (info) => {
   }
 });
 
-chrome.action.onClicked.addListener(async () => {
-  await copySelectedTabUrls();
-});
+chrome.action.onClicked.addListener(copySelectedTabUrls);
