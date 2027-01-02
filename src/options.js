@@ -14,8 +14,10 @@ function encodeSeparator(value) {
 async function load() {
   const { closeAfterCopy, separator } = await chrome.storage.sync.get(DEFAULTS);
 
-  document.getElementById("closeAfterCopy").checked = Boolean(closeAfterCopy);
-  document.getElementById("separator").value = encodeSeparator(separator);
+  document.getElementById("closeAfterCopy").checked = closeAfterCopy === true;
+  document.getElementById("separator").value = encodeSeparator(
+    typeof separator === "string" ? separator : DEFAULTS.separator
+  );
 }
 
 async function save() {

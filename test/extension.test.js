@@ -38,9 +38,9 @@ function chromeEvent() {
 
 // Chrome itself: the tab strip, the synced storage, the action menu and the clipboard. The service
 // worker, the offscreen page and the options page in it are the extension's own files.
-async function installExtension({ clipboardWorks = true } = {}) {
-  const browser = { clipboard: null, openTabs: TABS.map((tab) => tab.id), menu: [] };
-  const stored = {};
+async function installExtension({ clipboardWorks = true, stored = {}, onCopy } = {}) {
+  const tabs = TABS.map((tab) => ({ ...tab, windowId: tab.currentWindow ? 1 : 2 }));
+  const browser = { clipboard: null, openTabs: tabs.map((tab) => tab.id), menu: [], tabs };
   const actionClicked = chromeEvent();
   const installed = chromeEvent();
   const menuClicked = chromeEvent();
@@ -56,6 +56,7 @@ async function installExtension({ clipboardWorks = true } = {}) {
     if (!clipboardWorks) return false;
     const field = document.querySelector("textarea");
     browser.clipboard = field.value.slice(field.selectionStart, field.selectionEnd);
+    onCopy?.(tabs);
     return true;
   }
 
@@ -85,7 +86,9 @@ async function installExtension({ clipboardWorks = true } = {}) {
     },
     tabs: {
       query: async (wanted) =>
-        TABS.filter((tab) => Object.entries(wanted).every(([key, value]) => tab[key] === value)),
+        tabs
+          .filter((tab) => Object.entries(wanted).every(([key, value]) => tab[key] === value))
+          .map((tab) => ({ ...tab })),
       remove: async (ids) => {
         browser.openTabs = browser.openTabs.filter((id) => !ids.includes(id));
       }
@@ -98,9 +101,9 @@ async function installExtension({ clipboardWorks = true } = {}) {
 
   return {
     browser,
-    clickToolbarButton: () => actionClicked.fire(),
-    clickMenuItem: (title) =>
-      menuClicked.fire({ menuItemId: browser.menu.find((item) => item.title === title).id }),
+    clickToolbarButton: (tab) => actionClicked.fire(tab),
+    clickMenuItem: (title, tab) =>
+      menuClicked.fire({ menuItemId: browser.menu.find((item) => item.title === title).id }, tab),
     openOptions: () => openPage(manifest.options_page, { storage })
   };
 }
@@ -115,7 +118,8 @@ async function saveOptions(extension, { separator, closeAfterCopy }) {
 test("the toolbar button and the menu copy the selected tabs from left to right", async () => {
   for (const copy of ["clickToolbarButton", "clickMenuItem"]) {
     const extension = await installExtension();
-    await extension[copy]("Copy selected tabs' links");
+    if (copy === "clickToolbarButton") await extension.clickToolbarButton();
+    else await extension.clickMenuItem("Copy selected tabs' links");
     assert.equal(extension.browser.clipboard, "https://a.example/ https://c.example/", copy);
     assert.deepEqual(extension.browser.openTabs, [3, 1, 2, 4], copy);
   }
@@ -132,6 +136,51 @@ test("saved options apply to the next copy and are shown when the options open a
   const page = await extension.openOptions();
   assert.equal(page.getElementById("separator").value, "\\n");
   assert.equal(page.getElementById("closeAfterCopy").checked, true);
+});
+
+test("both commands target the invoking window even after focus changes", async () => {
+  for (const command of ["toolbar", "menu"]) {
+    const extension = await installExtension({ stored: { closeAfterCopy: true } });
+    const tab = extension.browser.tabs[3];
+    if (command === "toolbar") await extension.clickToolbarButton(tab);
+    else await extension.clickMenuItem("Copy selected tabs' links", tab);
+    assert.equal(extension.browser.clipboard, "https://other-window.example/");
+    assert.deepEqual(extension.browser.openTabs, [3, 1, 2]);
+  }
+});
+
+test("close-after-copy leaves URL-less tabs open", async () => {
+  const extension = await installExtension({ stored: { closeAfterCopy: true } });
+  extension.browser.tabs[0].url = "";
+  await extension.clickToolbarButton();
+  assert.equal(extension.browser.clipboard, "https://a.example/");
+  assert.deepEqual(extension.browser.openTabs, [3, 2, 4]);
+});
+
+test("navigation or deselection during clipboard startup cancels closing that tab", async () => {
+  for (const change of [
+    { url: "https://new.example/" },
+    { pendingUrl: "https://new.example/" },
+    { highlighted: false }
+  ]) {
+    const extension = await installExtension({
+      stored: { closeAfterCopy: true },
+      onCopy: (tabs) => Object.assign(tabs[0], change)
+    });
+    await extension.clickToolbarButton();
+    assert.equal(extension.browser.clipboard, "https://a.example/ https://c.example/");
+    assert.deepEqual(extension.browser.openTabs, [3, 2, 4]);
+  }
+});
+
+test("invalid synced preferences cannot enable closing or break the options page", async () => {
+  const extension = await installExtension({ stored: { closeAfterCopy: "false", separator: 42 } });
+  await extension.clickToolbarButton();
+  assert.equal(extension.browser.clipboard, "https://a.example/ https://c.example/");
+  assert.deepEqual(extension.browser.openTabs, [3, 1, 2, 4]);
+  const page = await extension.openOptions();
+  assert.equal(page.getElementById("closeAfterCopy").checked, false);
+  assert.equal(page.getElementById("separator").value, " ");
 });
 
 test("tabs stay open when their links could not be copied", async () => {
